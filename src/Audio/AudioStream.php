@@ -20,12 +20,20 @@ final class AudioStream
     ) {
     }
 
-    public static function openPlayback(): self
+    public static function openPlayback(int $inputFormat, int $inputChannels, int $inputSampleRate): self
     {
         $ffi = FFI::cdef(self::cdef(), LibraryFinder::sdl3Path());
         $stream = $ffi->SDL_OpenAudioDeviceStream(self::SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, null, null, null);
-        if (FFI::isNull($stream)) {
+        if ($stream === null || FFI::isNull($stream)) {
             throw new RuntimeException('SDL_OpenAudioDeviceStream failed: ' . FFI::string($ffi->SDL_GetError()));
+        }
+
+        $spec = $ffi->new('SDL_AudioSpec');
+        $spec->format = $inputFormat;
+        $spec->channels = $inputChannels;
+        $spec->freq = $inputSampleRate;
+        if (!$ffi->SDL_SetAudioStreamFormat($stream, FFI::addr($spec), null)) {
+            throw new RuntimeException('SDL_SetAudioStreamFormat failed: ' . FFI::string($ffi->SDL_GetError()));
         }
 
         $self = new self($ffi, $stream, 0, 0, 0);
@@ -68,7 +76,8 @@ final class AudioStream
             return;
         }
 
-        if (!$this->ffi->SDL_PutAudioStreamData($this->stream(), $buffer, $length)) {
+        $data = FFI::cast('const void *', FFI::addr($buffer[0]));
+        if (!$this->ffi->SDL_PutAudioStreamData($this->stream(), $data, $length)) {
             throw new RuntimeException('SDL_PutAudioStreamData failed: ' . FFI::string($this->ffi->SDL_GetError()));
         }
     }
@@ -129,6 +138,7 @@ final class AudioStream
 
             SDL_AudioStream *SDL_OpenAudioDeviceStream(SDL_AudioDeviceID devid, const SDL_AudioSpec *spec, void *callback, void *userdata);
             bool SDL_ResumeAudioStreamDevice(SDL_AudioStream *stream);
+            bool SDL_SetAudioStreamFormat(SDL_AudioStream *stream, const SDL_AudioSpec *src_spec, const SDL_AudioSpec *dst_spec);
             bool SDL_ClearAudioStream(SDL_AudioStream *stream);
             int SDL_GetAudioStreamQueued(SDL_AudioStream *stream);
             bool SDL_PutAudioStreamData(SDL_AudioStream *stream, const void *buf, int len);

@@ -54,6 +54,10 @@ final class MediaPlayer
     private ?Frame $decodedVideoFrame = null;
     private ?Frame $convertedVideoFrame = null;
     private ?Frame $decodedAudioFrame = null;
+    /**
+     * @var array<int, array{frame: Frame, pts: float}>
+     */
+    private array $pendingVideoFrames = [];
     private ?Packet $packet = null;
     private int $videoStreamIndex = -1;
     private int $audioStreamIndex = -1;
@@ -106,15 +110,21 @@ final class MediaPlayer
             $audioParameters = $this->formatContext->streamParameters($this->audioStreamIndex);
             $this->audioDecoder = CodecContext::open($this->ffmpeg, $this->audioStreamIndex, $audioParameters);
             $this->decodedAudioFrame = Frame::create($this->ffmpeg);
-            $this->audioStream = AudioStream::openPlayback();
+            $audioChannels = max(1, (int) $audioParameters->ch_layout->nb_channels);
+            $audioSampleRate = max(1, (int) $audioParameters->sample_rate);
+            $this->audioStream = AudioStream::openPlayback(
+                $this->sdlSampleFormatToSdl($this->ffmpeg->sampleFormat('flt')),
+                $audioChannels,
+                $audioSampleRate,
+            );
             $this->audioResampler = SwrContext::create(
                 $this->ffmpeg,
-                $this->sdlSampleFormatToFfmpeg($this->audioStream->format()),
-                $this->audioStream->channels(),
-                $this->audioStream->sampleRate(),
+                $this->ffmpeg->sampleFormat('flt'),
+                $audioChannels,
+                $audioSampleRate,
                 (int) $audioParameters->format,
-                (int) $audioParameters->ch_layout->nb_channels,
-                (int) $audioParameters->sample_rate,
+                $audioChannels,
+                $audioSampleRate,
             );
         }
 
@@ -301,7 +311,7 @@ final class MediaPlayer
                 throw new \RuntimeException('Video decode failed: ' . $this->ffmpeg->error($result));
             }
 
-            $this->presentVideoFrame($this->decodedVideoFrame);
+            $this->queueVideoFrame($this->decodedVideoFrame);
             $this->decodedVideoFrame->unref();
         }
     }
@@ -350,7 +360,7 @@ final class MediaPlayer
                     throw new \RuntimeException('Video drain failed: ' . $this->ffmpeg->error($result));
                 }
 
-                $this->presentVideoFrame($this->decodedVideoFrame);
+                $this->queueVideoFrame($this->decodedVideoFrame);
                 $this->decodedVideoFrame->unref();
             }
         } else {
@@ -389,7 +399,6 @@ final class MediaPlayer
     private function presentVideoFrame(Frame $frame): void
     {
         $ptsSeconds = $this->framePtsSeconds($frame);
-        $this->waitUntil($ptsSeconds);
         $this->positionSeconds = $ptsSeconds;
 
         if ($this->videoScaler === null || $frame->width() !== $this->videoWidth || $frame->height() !== $this->videoHeight) {
@@ -402,6 +411,37 @@ final class MediaPlayer
         [$uPlane, $uPitch] = $this->convertedVideoFrame->plane(1);
         [$vPlane, $vPitch] = $this->convertedVideoFrame->plane(2);
         $this->videoTexture?->updateYUV($yPlane, $yPitch, $uPlane, $uPitch, $vPlane, $vPitch);
+    }
+
+    private function queueVideoFrame(Frame $frame): void
+    {
+        $queuedFrame = Frame::create($this->ffmpeg);
+        $queuedFrame->refFrom($frame);
+        $this->pendingVideoFrames[] = [
+            'frame' => $queuedFrame,
+            'pts' => $this->framePtsSeconds($queuedFrame),
+        ];
+
+        if (count($this->pendingVideoFrames) > 3) {
+            $oldest = array_shift($this->pendingVideoFrames);
+            if (is_array($oldest) && isset($oldest['frame']) && $oldest['frame'] instanceof Frame) {
+                $oldest['frame']->destroy();
+            }
+        }
+    }
+
+    private function flushPendingVideoFrames(): void
+    {
+        while ($this->pendingVideoFrames !== []) {
+            $next = $this->pendingVideoFrames[0];
+            if ($next['pts'] > $this->currentPositionSeconds() + 0.001) {
+                return;
+            }
+
+            array_shift($this->pendingVideoFrames);
+            $this->presentVideoFrame($next['frame']);
+            $next['frame']->destroy();
+        }
     }
 
     private function recreateVideoPipeline(int $width, int $height, int $sourceFormat): void
@@ -442,23 +482,6 @@ final class MediaPlayer
         }
     }
 
-    private function waitUntil(float $seconds): void
-    {
-        while (!$this->paused && $this->running) {
-            $current = $this->currentPositionSeconds();
-            if ($current >= $seconds - 0.001) {
-                return;
-            }
-
-            $this->handleEvents();
-            if ($this->pendingSeekSeconds !== null || $this->paused || !$this->running) {
-                return;
-            }
-
-            $this->sdl->delay(1);
-        }
-    }
-
     private function currentPositionSeconds(): float
     {
         if ($this->paused) {
@@ -466,7 +489,7 @@ final class MediaPlayer
         }
 
         if ($this->audioStream !== null) {
-            return max(0.0, $this->audioClockSeconds - $this->queuedAudioSeconds());
+            return max($this->positionSeconds, $this->audioClockSeconds - $this->queuedAudioSeconds());
         }
 
         $elapsed = $this->sdl->ticks() - $this->clockBaseTicks;
@@ -541,6 +564,7 @@ final class MediaPlayer
 
     private function drawScene(): void
     {
+        $this->flushPendingVideoFrames();
         [$windowWidth, $windowHeight] = $this->window->getSizeInPixels();
         $controlsTop = max(0, $windowHeight - self::CONTROL_HEIGHT);
 
@@ -662,6 +686,15 @@ final class MediaPlayer
             0x8010, 0x9010 => $this->ffmpeg->sampleFormat('s16'),
             0x8120, 0x9120 => $this->ffmpeg->sampleFormat('flt'),
             default => $this->ffmpeg->sampleFormat('s16'),
+        };
+    }
+
+    private function sdlSampleFormatToSdl(int $ffmpegSampleFormat): int
+    {
+        return match ($ffmpegSampleFormat) {
+            $this->ffmpeg->sampleFormat('flt') => 0x8120,
+            $this->ffmpeg->sampleFormat('s16') => 0x8010,
+            default => 0x8120,
         };
     }
 

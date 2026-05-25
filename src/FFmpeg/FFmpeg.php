@@ -153,6 +153,7 @@ final class FFmpeg
             AVFrame *av_frame_alloc(void);
             int av_frame_get_buffer(AVFrame *frame, int align);
             int av_frame_make_writable(AVFrame *frame);
+            int av_frame_ref(AVFrame *dst, const AVFrame *src);
             void av_frame_unref(AVFrame *frame);
             void av_frame_free(AVFrame **frame);
         CDEF;

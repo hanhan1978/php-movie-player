@@ -70,6 +70,14 @@ final class Frame
         return $this->frame();
     }
 
+    public function refFrom(Frame $source): void
+    {
+        $this->unref();
+        if ($this->ffmpeg->util()->av_frame_ref($this->frame(), $source->cdata()) < 0) {
+            throw new FFmpegException('av_frame_ref failed');
+        }
+    }
+
     public function unref(): void
     {
         $this->ffmpeg->util()->av_frame_unref($this->frame());
