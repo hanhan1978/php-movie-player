@@ -1,0 +1,57 @@
+{
+    "_readme": [
+        "This file locks the dependencies of your project to a known state",
+        "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
+        "This file is @generated automatically"
+    ],
+    "content-hash": "9a8c43774a69e0e5003e15d1ab31bef8",
+    "packages": [
+        {
+            "name": "hanhan1978/ffi-sdl3",
+            "version": "0.1.2",
+            "dist": {
+                "type": "path",
+                "url": "../ffi-sdl3",
+                "reference": "4f5abaf0b1f116a9068d8993f118136628642696"
+            },
+            "require": {
+                "ext-ffi": "*",
+                "php": ">=8.4"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "SDL3\\": "src/"
+                }
+            },
+            "license": [
+                "Apache-2.0"
+            ],
+            "description": "PHP FFI bindings for SDL3 and SDL3_ttf",
+            "homepage": "https://github.com/hanhan1978/ffi-sdl3",
+            "keywords": [
+                "ffi",
+                "macos",
+                "php",
+                "sdl",
+                "sdl3",
+                "ttf"
+            ],
+            "transport-options": {
+                "symlink": true,
+                "relative": true
+            }
+        }
+    ],
+    "packages-dev": [],
+    "aliases": [],
+    "minimum-stability": "stable",
+    "stability-flags": {},
+    "prefer-stable": false,
+    "prefer-lowest": false,
+    "platform": {
+        "php": ">=8.4"
+    },
+    "platform-dev": {},
+    "plugin-api-version": "2.6.0"
+}

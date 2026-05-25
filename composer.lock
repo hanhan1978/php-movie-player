@@ -1,0 +1,65 @@
+{
+    "_readme": [
+        "This file locks the dependencies of your project to a known state",
+        "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
+        "This file is @generated automatically"
+    ],
+    "content-hash": "3c8459ddc092d9156af26c6265ec9fa8",
+    "packages": [
+        {
+            "name": "hanhan1978/ffi-sdl3",
+            "version": "v0.1.3",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/hanhan1978/ffi-sdl3.git",
+                "reference": "05db17149824f6ffa559cd1f729c725de7f1bbca"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/hanhan1978/ffi-sdl3/zipball/05db17149824f6ffa559cd1f729c725de7f1bbca",
+                "reference": "05db17149824f6ffa559cd1f729c725de7f1bbca",
+                "shasum": ""
+            },
+            "require": {
+                "ext-ffi": "*",
+                "php": ">=8.4"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "SDL3\\": "src/"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "Apache-2.0"
+            ],
+            "description": "PHP FFI bindings for SDL3 and SDL3_ttf",
+            "homepage": "https://github.com/hanhan1978/ffi-sdl3",
+            "keywords": [
+                "ffi",
+                "macos",
+                "php",
+                "sdl",
+                "sdl3",
+                "ttf"
+            ],
+            "support": {
+                "issues": "https://github.com/hanhan1978/ffi-sdl3/issues",
+                "source": "https://github.com/hanhan1978/ffi-sdl3/tree/v0.1.3"
+            },
+            "time": "2026-05-11T12:31:20+00:00"
+        }
+    ],
+    "packages-dev": [],
+    "aliases": [],
+    "minimum-stability": "stable",
+    "stability-flags": {},
+    "prefer-stable": false,
+    "prefer-lowest": false,
+    "platform": {
+        "php": ">=8.4"
+    },
+    "platform-dev": {},
+    "plugin-api-version": "2.6.0"
+}
