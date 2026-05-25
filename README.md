@@ -18,7 +18,7 @@ composer release:install
 
 ## 環境変数
 
-ローカルの SDL3 / FFmpeg ライブラリのパスは [.env.example](.env.example) を参考にして `.env` に置きます。
+ローカルの SDL3 / FFmpeg ライブラリの実パスは [.env.example](.env.example) を参考にして `.env` に置きます。
 
 ## 起動
 
