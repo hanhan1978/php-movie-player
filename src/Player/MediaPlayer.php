@@ -3,12 +3,14 @@ declare(strict_types=1);
 
 namespace Player;
 
+use Audio\AudioStream;
 use FFmpeg\CodecContext;
 use FFmpeg\FFmpeg;
 use FFmpeg\FormatContext;
 use FFmpeg\Frame;
 use FFmpeg\Packet;
 use FFmpeg\SwsContext;
+use FFmpeg\SwrContext;
 use SDL3\BlendMode;
 use SDL3\Color;
 use SDL3\Event\KeyDownEvent;
@@ -35,8 +37,9 @@ final class MediaPlayer
 
     private const AVERROR_EOF = -541478725;
     private const CONTROL_HEIGHT = 128;
-    private const MAX_PENDING_VIDEO_FRAMES = 12;
+    private const MAX_PENDING_VIDEO_FRAMES = 24;
     private const VIDEO_AHEAD_TOLERANCE_SECONDS = 0.01;
+    private const MAX_AUDIO_LEAD_SECONDS = 1.25;
 
     private SDL $sdl;
     private TTF $ttf;
@@ -46,16 +49,21 @@ final class MediaPlayer
     private FFmpeg $ffmpeg;
     private FormatContext $formatContext;
     private ?CodecContext $videoDecoder = null;
+    private ?CodecContext $audioDecoder = null;
     private ?SwsContext $videoScaler = null;
+    private ?SwrContext $audioResampler = null;
+    private ?AudioStream $audioStream = null;
     private ?Texture $videoTexture = null;
     private ?Frame $decodedVideoFrame = null;
     private ?Frame $convertedVideoFrame = null;
+    private ?Frame $decodedAudioFrame = null;
     /**
      * @var array<int, array{frame: Frame, pts: float}>
      */
     private array $pendingVideoFrames = [];
     private ?Packet $packet = null;
     private int $videoStreamIndex = -1;
+    private int $audioStreamIndex = -1;
     private int $videoWidth = 0;
     private int $videoHeight = 0;
     private float $durationSeconds = 0.0;
@@ -63,21 +71,24 @@ final class MediaPlayer
     private bool $paused = false;
     private bool $demuxEof = false;
     private bool $videoDrained = false;
+    private bool $audioDrained = false;
     private bool $dragging = false;
     private float $positionSeconds = 0.0;
     private float $clockBaseSeconds = 0.0;
     private int $clockBaseTicks = 0;
+    private float $audioClockSeconds = 0.0;
     private ?float $pendingSeekSeconds = null;
 
     public function run(string $path): void
     {
-        $this->sdl = SDL::init(SDL::INIT_VIDEO);
+        $this->sdl = SDL::init(SDL::INIT_VIDEO | SDL::INIT_AUDIO);
         $this->ttf = TTF::init($this->sdl);
         $this->font = $this->openFont($this->ttf);
         $this->ffmpeg = FFmpeg::load();
         $this->formatContext = FormatContext::open($this->ffmpeg, $path);
 
         $this->videoStreamIndex = $this->formatContext->findBestVideoStream();
+        $this->audioStreamIndex = $this->safeBestAudioStream();
 
         if ($this->videoStreamIndex < 0) {
             throw new \RuntimeException('No video stream found.');
@@ -98,13 +109,39 @@ final class MediaPlayer
 
         $this->videoTexture = $this->renderer->createYUVTexture($this->videoWidth, $this->videoHeight);
 
+        if ($this->audioStreamIndex >= 0) {
+            $audioParameters = $this->formatContext->streamParameters($this->audioStreamIndex);
+            $this->audioDecoder = CodecContext::open($this->ffmpeg, $this->audioStreamIndex, $audioParameters);
+            $this->decodedAudioFrame = Frame::create($this->ffmpeg);
+            $audioChannels = max(1, (int) $audioParameters->ch_layout->nb_channels);
+            $audioSampleRate = max(1, (int) $audioParameters->sample_rate);
+            $this->audioStream = AudioStream::openPlayback(
+                $this->sdlSampleFormatToSdl($this->ffmpeg->sampleFormat('flt')),
+                $audioChannels,
+                $audioSampleRate,
+            );
+            $this->audioResampler = SwrContext::create(
+                $this->ffmpeg,
+                $this->ffmpeg->sampleFormat('flt'),
+                $audioChannels,
+                $audioSampleRate,
+                (int) $audioParameters->format,
+                $audioChannels,
+                $audioSampleRate,
+            );
+        }
+
         $this->packet = Packet::create($this->ffmpeg);
-        $this->durationSeconds = $this->formatContext->streamDurationSeconds($this->videoStreamIndex);
+        $this->durationSeconds = max(
+            $this->formatContext->streamDurationSeconds($this->videoStreamIndex),
+            $this->audioStreamIndex >= 0 ? $this->formatContext->streamDurationSeconds($this->audioStreamIndex) : 0.0,
+        );
 
         $this->running = true;
         $this->paused = false;
         $this->clockBaseTicks = $this->sdl->ticks();
         $this->clockBaseSeconds = 0.0;
+        $this->audioClockSeconds = 0.0;
         $this->positionSeconds = 0.0;
 
         try {
@@ -124,6 +161,13 @@ final class MediaPlayer
                     continue;
                 }
 
+                if ($this->audioStream !== null && $this->queuedAudioSeconds() > self::MAX_AUDIO_LEAD_SECONDS) {
+                    $this->flushPendingVideoFrames();
+                    $this->drawScene();
+                    $this->sdl->delay(5);
+                    continue;
+                }
+
                 $this->flushPendingVideoFrames();
 
                 $waitMilliseconds = $this->videoFrameWaitMilliseconds();
@@ -137,7 +181,12 @@ final class MediaPlayer
                     $this->drainDecoders();
                     $this->flushPendingVideoFrames();
                     $this->drawScene();
-                    if ($this->videoDrained && $this->pendingVideoFrames === []) {
+                    if (
+                        $this->videoDrained
+                        && $this->audioDrained
+                        && ($this->audioStream === null || $this->audioStream->queuedBytes() === 0)
+                        && $this->pendingVideoFrames === []
+                    ) {
                         break;
                     }
 
@@ -152,17 +201,31 @@ final class MediaPlayer
                     if ($this->videoDecoder !== null) {
                         $this->videoDecoder->drain();
                     }
+                    if ($this->audioDecoder !== null) {
+                        $this->audioDecoder->drain();
+                    }
                     continue;
                 }
 
                 if ($this->packet->streamIndex() === $this->videoStreamIndex) {
                     $this->decodeVideoPacket();
+                } elseif ($this->packet->streamIndex() === $this->audioStreamIndex) {
+                    $this->decodeAudioPacket();
                 }
 
                 $this->drawScene();
             }
         } finally {
             $this->closeResources();
+        }
+    }
+
+    private function safeBestAudioStream(): int
+    {
+        try {
+            return $this->formatContext->findBestAudioStream();
+        } catch (\Throwable) {
+            return -1;
         }
     }
 
@@ -238,16 +301,21 @@ final class MediaPlayer
     {
         $seconds = max(0.0, min($this->durationSeconds, $seconds));
 
-        if ($this->videoStreamIndex >= 0) {
-            $this->formatContext->seekToSeconds($this->videoStreamIndex, $seconds);
+        $targetStream = $this->videoStreamIndex >= 0 ? $this->videoStreamIndex : $this->audioStreamIndex;
+        if ($targetStream >= 0) {
+            $this->formatContext->seekToSeconds($targetStream, $seconds);
         }
 
         $this->videoDecoder?->flushBuffers();
+        $this->audioDecoder?->flushBuffers();
+        $this->audioStream?->clear();
         $this->positionSeconds = $seconds;
         $this->clockBaseSeconds = $seconds;
         $this->clockBaseTicks = $this->sdl->ticks();
+        $this->audioClockSeconds = $seconds;
         $this->demuxEof = false;
         $this->videoDrained = false;
+        $this->audioDrained = false;
     }
 
     private function decodeVideoPacket(): void
@@ -273,6 +341,34 @@ final class MediaPlayer
         }
     }
 
+    private function decodeAudioPacket(): void
+    {
+        if ($this->audioDecoder === null || $this->decodedAudioFrame === null || $this->audioStream === null || $this->audioResampler === null) {
+            return;
+        }
+
+        $this->audioDecoder->sendPacket($this->packet);
+
+        while (true) {
+            $result = $this->audioDecoder->receiveFrame($this->decodedAudioFrame);
+            if ($this->isAgain($result) || $result === self::AVERROR_EOF) {
+                break;
+            }
+
+            if ($result < 0) {
+                throw new \RuntimeException('Audio decode failed: ' . $this->ffmpeg->error($result));
+            }
+
+            [$buffer, $length] = $this->audioResampler->convert($this->decodedAudioFrame);
+            $this->audioStream->putBuffer($buffer, $length);
+            $this->audioClockSeconds = max(
+                $this->audioClockSeconds,
+                $this->framePtsSecondsForStream($this->decodedAudioFrame, $this->audioStreamIndex) + $this->audioBufferSeconds($length),
+            );
+            $this->decodedAudioFrame->unref();
+        }
+    }
+
     private function drainDecoders(): void
     {
         if ($this->videoDecoder !== null && $this->decodedVideoFrame !== null && !$this->videoDrained) {
@@ -294,6 +390,34 @@ final class MediaPlayer
             }
         } else {
             $this->videoDrained = true;
+        }
+
+        if ($this->audioDecoder !== null && $this->decodedAudioFrame !== null && !$this->audioDrained) {
+            while (true) {
+                $result = $this->audioDecoder->receiveFrame($this->decodedAudioFrame);
+                if ($this->isAgain($result)) {
+                    break;
+                }
+                if ($result === self::AVERROR_EOF) {
+                    $this->audioDrained = true;
+                    break;
+                }
+                if ($result < 0) {
+                    throw new \RuntimeException('Audio drain failed: ' . $this->ffmpeg->error($result));
+                }
+
+                if ($this->audioResampler !== null && $this->audioStream !== null) {
+                    [$buffer, $length] = $this->audioResampler->convert($this->decodedAudioFrame);
+                    $this->audioStream->putBuffer($buffer, $length);
+                    $this->audioClockSeconds = max(
+                        $this->audioClockSeconds,
+                        $this->framePtsSecondsForStream($this->decodedAudioFrame, $this->audioStreamIndex) + $this->audioBufferSeconds($length),
+                    );
+                }
+                $this->decodedAudioFrame->unref();
+            }
+        } else {
+            $this->audioDrained = true;
         }
     }
 
@@ -415,6 +539,10 @@ final class MediaPlayer
             return $this->positionSeconds;
         }
 
+        if ($this->audioStream !== null) {
+            return max(0.0, $this->audioClockSeconds - $this->queuedAudioSeconds());
+        }
+
         $elapsed = $this->sdl->ticks() - $this->clockBaseTicks;
 
         return $this->clockBaseSeconds + ($elapsed / 1000.0);
@@ -442,6 +570,38 @@ final class MediaPlayer
         }
 
         return ($pts * $num) / $den;
+    }
+
+    private function queuedAudioSeconds(): float
+    {
+        if ($this->audioStream === null) {
+            return 0.0;
+        }
+
+        $sampleFormat = $this->sdlSampleFormatToFfmpeg($this->audioStream->format());
+        $bytesPerSample = max(1, $this->ffmpeg->sampleFormatBytes($sampleFormat));
+        $bytesPerSecond = max(
+            1,
+            $bytesPerSample * max(1, $this->audioStream->channels()) * max(1, $this->audioStream->sampleRate()),
+        );
+
+        return $this->audioStream->queuedBytes() / $bytesPerSecond;
+    }
+
+    private function audioBufferSeconds(int $bytes): float
+    {
+        if ($this->audioStream === null) {
+            return 0.0;
+        }
+
+        $sampleFormat = $this->sdlSampleFormatToFfmpeg($this->audioStream->format());
+        $bytesPerSample = max(1, $this->ffmpeg->sampleFormatBytes($sampleFormat));
+        $bytesPerSecond = max(
+            1,
+            $bytesPerSample * max(1, $this->audioStream->channels()) * max(1, $this->audioStream->sampleRate()),
+        );
+
+        return $bytes / $bytesPerSecond;
     }
 
     private function seekFromCoordinates(float $x): float
@@ -569,6 +729,24 @@ final class MediaPlayer
         return sprintf('%02d:%02d', $minutes, $rest);
     }
 
+    private function sdlSampleFormatToFfmpeg(int $sdlFormat): int
+    {
+        return match ($sdlFormat) {
+            0x8010, 0x9010 => $this->ffmpeg->sampleFormat('s16'),
+            0x8120, 0x9120 => $this->ffmpeg->sampleFormat('flt'),
+            default => $this->ffmpeg->sampleFormat('s16'),
+        };
+    }
+
+    private function sdlSampleFormatToSdl(int $ffmpegSampleFormat): int
+    {
+        return match ($ffmpegSampleFormat) {
+            $this->ffmpeg->sampleFormat('flt') => 0x8120,
+            $this->ffmpeg->sampleFormat('s16') => 0x8010,
+            default => 0x8120,
+        };
+    }
+
     private function isAgain(int $result): bool
     {
         return in_array($result, [-11, -35], true);
@@ -596,7 +774,11 @@ final class MediaPlayer
         $this->packet?->destroy();
         $this->decodedVideoFrame?->destroy();
         $this->convertedVideoFrame?->destroy();
+        $this->decodedAudioFrame?->destroy();
         $this->videoDecoder?->close();
+        $this->audioDecoder?->close();
+        $this->audioResampler?->destroy();
+        $this->audioStream?->destroy();
         $this->videoScaler?->destroy();
         $this->videoTexture?->destroy();
         $this->font?->close();
